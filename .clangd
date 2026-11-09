@@ -1,2 +1,20 @@
+# Why this is needed
+#
+# The installed esp-clang is a RISC-V-flavoured build whose default target is
+# riscv32-esp-unknown-elf. clangd infers --target=xtensa-esp32s3-elf from the
+# xtensa-esp32s3-elf-gcc driver name in compile_commands.json, and esp-clang has
+# no clang-runtimes multilib for that triple. Result: no libc headers at all
+# (clang's own inttypes.h wrapper then fails its #include_next) and IDF picks
+# the wrong arch branch (xtensa/config/core.h -> '../hal.h',
+# esp_cpu.h -> riscv/csr.h). Hence the bogus "file not found" diagnostics.
+#
+# Fix: pin the triple esp-clang understands and name the matching multilib
+# runtime include explicitly, because clangd resolves clang-runtimes next to the
+# GCC driver (xtensa-esp-elf/lib/clang-runtimes), which is not installed here.
+# The -isystem path is version-stamped: update it if eim updates esp-clang.
 CompileFlags:
+    Add:
+        - --target=xtensa-esp-elf
+        - -isystem
+        - C:/Espressif/tools/esp-clang/esp-19.1.2_20250312/esp-clang/lib/clang-runtimes/xtensa-esp-unknown-elf/esp32s3/include
     Remove: [-f*, -m*]
