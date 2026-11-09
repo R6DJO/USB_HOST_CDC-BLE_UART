@@ -11,7 +11,7 @@
 - **USB CDC-ACM** устройство — радиостанция **Tyt MD-9600** (`1FC9:0094`);
 - канал **Bluetooth Low Energy** через
   [Nordic UART Service (NUS)](https://developer.nordicsemi.com/nRF_Connect_SDK/doc/latest/nrf/libraries/bluetooth_services/services/nus.html),
-  до **4** одновременных клиентов;
+  до **9** одновременных клиентов;
 - **UART Radio** — AT-устройство, скорость которого определяется
   **автоматически** (9600 / 115200);
 - **UART Lora** — последовательный канал с фиксированной скоростью (по
@@ -28,7 +28,7 @@
 
 ```
                  ┌──────────────────── ESP32-S3 ────────────────────┐
-   USB CDC-ACM ─►│                  msg_router                      │◄─ BLE NUS ─► клиенты (≤4)
+   USB CDC-ACM ─►│                  msg_router                      │◄─ BLE NUS ─► клиенты (≤9)
    Tyt MD-9600   │              (задача-коммутатор)                 │   Nordic UART Service
    115200 8N1  ◄─┤                                                 │
                  │   по умолчанию: источник → ВСЕ остальные         │
@@ -48,7 +48,7 @@
 | Интерфейс | id в роутере | Физический канал |
 |-----------|--------------|------------------|
 | USB CDC   | `MSG_IF_USB_CDC`    | Tyt MD-9600 по USB CDC-ACM `1FC9:0094` @ 115200 8N1 |
-| BLE NUS   | `MSG_IF_BLE`        | Nordic UART Service, до 4 клиентов |
+| BLE NUS   | `MSG_IF_BLE`        | Nordic UART Service, до 9 клиентов |
 | UART Radio| `MSG_IF_UART_RADIO` | UART-контроллер (по умолч. UART1), AT-устройство, авто-бауд 9600/115200 |
 | UART Lora | `MSG_IF_UART_LORA`  | UART-контроллер (по умолч. UART2), фиксированная скорость (по умолч. 9600) |
 
@@ -178,11 +178,14 @@ BLE Bridge* → `CONFIG_BLE_DEVICE_NAME`).
 
 | Параметр | Значение | Назначение |
 |----------|----------|------------|
-| `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` | `4` | Макс. одновременных BLE-клиентов |
-| `CONFIG_BT_CTRL_BLE_MAX_ACT` | `8` | Активности BLE-контроллера (соединения + реклама) |
-| `CONFIG_BT_NIMBLE_MAX_BONDS` | `4` | Слоты bonding |
-| `CONFIG_BT_NIMBLE_GATT_MAX_PROCS` | `8` | Одновременные GATT-процедуры |
-| `CONFIG_NORDIC_UART_RX_BUFFER_SIZE` | `4096` | Размер кольцевого буфера BLE → байт |
+| `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` | `9` | Макс. одновременных BLE-клиентов (потолок ESP32-S3) |
+| `CONFIG_BT_CTRL_BLE_MAX_ACT` | `10` | Активности BLE-контроллера = 9 соединений + 1 инстанс рекламы |
+| `CONFIG_BT_NIMBLE_ROLE_CENTRAL` | *выключен* | Только peripheral: сканирование отняло бы один из 10 слотов активностей |
+| `CONFIG_BT_NIMBLE_MAX_BONDS` | `10` | Слоты bonding |
+| `CONFIG_BT_NIMBLE_MAX_CCCDS` | `16` | Сохраняемые CCC-дескрипторы (по одному на подписавшегося клиента) |
+| `CONFIG_BT_NIMBLE_GATT_MAX_PROCS` | `16` | Одновременные GATT-процедуры |
+| `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT` | `64` | Пул mbuf NimBLE (atomic-notify аллоцирует весь кадр чанками сразу) |
+| `CONFIG_NORDIC_UART_RX_BUFFER_SIZE` | `8192` | Размер кольцевого буфера BLE → байт, общий для всех клиентов |
 
 Пины/скорости UART-интерфейсов и буфер роутера (*Component config → UART
 Bridge* / *Message Router*):
@@ -200,8 +203,8 @@ Bridge* / *Message Router*):
 | `CONFIG_UART_LORA_RX_GPIO`      | `47`        | RX ← TX Lora |
 | `CONFIG_UART_LORA_BAUDRATE`     | `9600`      | Фиксированная скорость Lora |
 | `CONFIG_UART_LORA_BUF_SIZE`     | `512`       | Скретч-буфер Lora UART |
-| `CONFIG_MSG_ROUTER_BUF_SIZE`         | `8192`      | Центральный буфер маршрутизации (байт) |
-| `CONFIG_MSG_ROUTER_SINK_QUEUE_SIZE`  | `4096`      | Приватный буфер доставки per-sink (байт); drop-newest при переполнении |
+| `CONFIG_MSG_ROUTER_BUF_SIZE`         | `12288`     | Центральный буфер маршрутизации (байт) |
+| `CONFIG_MSG_ROUTER_SINK_QUEUE_SIZE`  | `8192`      | Приватный буфер доставки per-sink (байт); drop-newest при переполнении |
 | `CONFIG_MSG_ROUTER_SINK_TASK_STACK`  | `3072`      | Стек задачи доставки каждого sink'а |
 | `CONFIG_MSG_ROUTER_STATS_PERIOD_MS` | `30000`     | Период лога счётчиков дропов (мс); `0` = выкл |
 
@@ -349,7 +352,7 @@ I (xxx) USB_CDC: Installing USB Host
 I (xxx) USB_CDC: Installing CDC-ACM driver
 I (xxx) UART_RADIO: Driver installed (UART1 TX=GPIO17 RX=GPIO18), auto-baud in 5000 ms...
 I (xxx) UART_LORA:  Driver installed (UART2 TX=GPIO21 RX=GPIO47 @9600 bps)
-I (xxx) NORDIC_UART: Started (max 4 connections)
+I (xxx) NORDIC_UART: Started (max 9 connections)
 I (xxx) MSG_ROUTER: Routing task started
 I (xxx) USB_CDC: Opening CDC ACM device 0x1FC9:0x0094...
 I (xxx) USB_CDC: Line Get: Rate: 115200, Stop bits: 1, Parity: 0, Databits: 8
@@ -377,8 +380,15 @@ I (xxx) BLE_BRIDGE: peer=0 -> 9 byte(s)
   инициализация не прошла, исходящие в Radio кадры отбрасываются. После
   `CONFIG_UART_RADIO_PROBE_ATTEMPTS` неудачных попыток задача сдаётся (рация не
   подключена/не отвечает) — повторного перебора скорости «на лету» нет.
-- По умолчанию до **4** клиентов BLE (поднимите `CONFIG_BT_NIMBLE_MAX_CONNECTIONS`
-  для большего числа).
+- По умолчанию до **9** клиентов BLE — это потолок ESP32-S3, а не настройка
+  проекта: Kconfig ограничивает `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` диапазоном
+  `1..9` на ESP32/C3/S3, а пул активностей контроллера
+  `CONFIG_BT_CTRL_BLE_MAX_ACT` (жёсткий предел 10) делится между
+  *соединениями, рекламой и сканированием*, то есть 9 клиентов + 1 инстанс
+  рекламы = 10. **10 клиентов на ESP32-S3 невозможны** (понадобилось бы 11
+  активностей). Больше — только SoC с NimBLE-контроллером (ESP32-C6/C5/H2/P4,
+  до 70) или второй мост. Сканирование использовать нельзя, а с ростом числа
+  клиентов следует увеличивать connection interval.
 - USB-рация должна оставаться запитанной; при внезапном USB-разрыве прошивка
   автоматически переподключается к CDC-устройству.
 - **Потери кадров наблюдаемы:** счётчики дропов (центральный буфер по источнику +

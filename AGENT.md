@@ -20,7 +20,7 @@ This is a **binary-transparent multi-interface serial bridge** for ESP32-S3.
 ```
 
 4 symmetric interfaces — USB CDC (Tyt MD-9600 radio `0x1FC9:0x0094`), BLE Nordic
-UART Service (≤4 peers), UART Radio (AT, auto-baud 9600/115200), UART Lora. Every
+UART Service (≤9 peers — ESP32-S3 ceiling), UART Radio (AT, auto-baud 9600/115200), UART Lora. Every
 interface is both a **source** (`msg_submit`) and a **sink** (router callback). By
 default each frame is forwarded to all other interfaces; per-source rules live in
 the `switch` in `route_message()` (`components/msg_router/src/msg_router.c`).
@@ -81,6 +81,14 @@ Everything tunable is a **Kconfig** option under *Component config → …*, pin
 worth surfacing (task names, magic timeouts).
 
 ## Concurrency & memory
+
+- **BLE peer ceiling: 9** (ESP32-S3, not a project knob). Kconfig caps
+  `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` at `1..9` on ESP32/C3/S3, and the controller
+  activity pool `CONFIG_BT_CTRL_BLE_MAX_ACT` (hard limit 10) is shared by
+  connections + advertising + scanning. Keep
+  `MAX_CONNECTIONS + 1 advertising instance ≤ BLE_MAX_ACT ≤ 10`, and keep scanning
+  unused (`ROLE_CENTRAL` / `ROLE_OBSERVER` stay off) or the last peer cannot connect.
+  10 clients would need 11 activities -> impossible on ESP32-S3 (use C6/C5/H2/P4).
 
 - **~13 tasks.** Priorities: `usb_lib` 20 → `msg_routing` 8 → UART RX 6 →
   sinks + `ble2rt` 5 → autobaud 4. Routing (8) > sinks (5) so dispatch never starves.

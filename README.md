@@ -11,7 +11,7 @@ channels through a central message router (`msg_router`):
 - a **USB CDC-ACM** device — the **Tyt MD-9600** DMR radio (`1FC9:0094`);
 - a **Bluetooth Low Energy** link using the
   [Nordic UART Service (NUS)](https://developer.nordicsemi.com/nRF_Connect_SDK/doc/latest/nrf/libraries/bluetooth_services/services/nus.html),
-  up to **4** simultaneous peers;
+  up to **9** simultaneous peers;
 - a **UART Radio** — an AT device whose baud is **auto-detected** (9600 / 115200);
 - a **UART Lora** — a fixed-baud serial link (default 9600).
 
@@ -26,7 +26,7 @@ router (see [Routing](#routing)).
 
 ```
                  ┌──────────────────── ESP32-S3 ────────────────────┐
-   USB CDC-ACM ─►│                  msg_router                      │◄─ BLE NUS ─► peers (≤4)
+   USB CDC-ACM ─►│                  msg_router                      │◄─ BLE NUS ─► peers (≤9)
    Tyt MD-9600   │               (hub / switch task)                │   Nordic UART Service
    115200 8N1  ◄─┤                                                 │
                  │   default: each source → ALL other destinations  │
@@ -45,7 +45,7 @@ Four symmetric interfaces, each a source **and** a destination:
 | Interface | Router id | Physical link |
 |-----------|-----------|---------------|
 | USB CDC   | `MSG_IF_USB_CDC`    | Tyt MD-9600 over USB CDC-ACM `1FC9:0094` @ 115200 8N1 |
-| BLE NUS   | `MSG_IF_BLE`        | Nordic UART Service, up to 4 peers |
+| BLE NUS   | `MSG_IF_BLE`        | Nordic UART Service, up to 9 peers |
 | UART Radio| `MSG_IF_UART_RADIO` | UART controller (default UART1), AT device, auto-baud 9600/115200 |
 | UART Lora | `MSG_IF_UART_LORA`  | UART controller (default UART2), fixed baud (default 9600) |
 
@@ -173,11 +173,14 @@ and are baked into [`sdkconfig`](sdkconfig):
 
 | Option | Value | Meaning |
 |--------|-------|---------|
-| `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` | `4` | Max simultaneous BLE peers |
-| `CONFIG_BT_CTRL_BLE_MAX_ACT` | `8` | Controller BLE activities (conns + adv) |
-| `CONFIG_BT_NIMBLE_MAX_BONDS` | `4` | Bonding slots |
-| `CONFIG_BT_NIMBLE_GATT_MAX_PROCS` | `8` | Concurrent GATT procedures |
-| `CONFIG_NORDIC_UART_RX_BUFFER_SIZE` | `4096` | BLE → ring buffer size (bytes) |
+| `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` | `9` | Max simultaneous BLE peers (ESP32-S3 hard ceiling) |
+| `CONFIG_BT_CTRL_BLE_MAX_ACT` | `10` | Controller BLE activities = 9 connections + 1 advertising instance |
+| `CONFIG_BT_NIMBLE_ROLE_CENTRAL` | *off* | Peripheral-only: a scan would steal one of the 10 activity slots |
+| `CONFIG_BT_NIMBLE_MAX_BONDS` | `10` | Bonding slots |
+| `CONFIG_BT_NIMBLE_MAX_CCCDS` | `16` | Persisted CCC descriptors (one per subscribed peer) |
+| `CONFIG_BT_NIMBLE_GATT_MAX_PROCS` | `16` | Concurrent GATT procedures |
+| `CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT` | `64` | NimBLE mbuf pool (atomic multi-chunk notify allocates a whole frame at once) |
+| `CONFIG_NORDIC_UART_RX_BUFFER_SIZE` | `8192` | BLE → ring buffer size (bytes), shared by all peers |
 
 UART interface pins/rates and the router buffer (*Component config → UART
 Bridge* / *Message Router*):
@@ -195,8 +198,8 @@ Bridge* / *Message Router*):
 | `CONFIG_UART_LORA_RX_GPIO`      | `47`        | RX ← Lora TX |
 | `CONFIG_UART_LORA_BAUDRATE`     | `9600`      | Fixed Lora baud rate |
 | `CONFIG_UART_LORA_BUF_SIZE`     | `512`       | Lora UART scratch buffer |
-| `CONFIG_MSG_ROUTER_BUF_SIZE`         | `8192`      | Central routing ring buffer (bytes) |
-| `CONFIG_MSG_ROUTER_SINK_QUEUE_SIZE`  | `4096`      | Per-sink delivery ring buffer (bytes); drops newest on overflow |
+| `CONFIG_MSG_ROUTER_BUF_SIZE`         | `12288`     | Central routing ring buffer (bytes) |
+| `CONFIG_MSG_ROUTER_SINK_QUEUE_SIZE`  | `8192`      | Per-sink delivery ring buffer (bytes); drops newest on overflow |
 | `CONFIG_MSG_ROUTER_SINK_TASK_STACK`  | `3072`      | Stack for each sink's dedicated delivery task |
 | `CONFIG_MSG_ROUTER_STATS_PERIOD_MS` | `30000`     | Drop-counters log period (ms); `0` = off |
 
@@ -342,7 +345,7 @@ I (xxx) USB_CDC: Installing USB Host
 I (xxx) USB_CDC: Installing CDC-ACM driver
 I (xxx) UART_RADIO: Driver installed (UART1 TX=GPIO17 RX=GPIO18), auto-baud in 5000 ms...
 I (xxx) UART_LORA:  Driver installed (UART2 TX=GPIO21 RX=GPIO47 @9600 bps)
-I (xxx) NORDIC_UART: Started (max 4 connections)
+I (xxx) NORDIC_UART: Started (max 9 connections)
 I (xxx) MSG_ROUTER: Routing task started
 I (xxx) USB_CDC: Opening CDC ACM device 0x1FC9:0x0094...
 I (xxx) USB_CDC: Line Get: Rate: 115200, Stop bits: 1, Parity: 0, Databits: 8
@@ -369,8 +372,14 @@ I (xxx) BLE_BRIDGE: peer=0 -> 9 byte(s)
   dropped. After `CONFIG_UART_RADIO_PROBE_ATTEMPTS` failed attempts the task
   gives up (radio not connected / not responding) -- there is no on-the-fly
   baud re-detection.
-- Up to **4** BLE peers by default (raise `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` for
-  more).
+- Up to **9** BLE peers -- that is the ESP32-S3 ceiling, not a project choice:
+  Kconfig caps `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` at `1..9` on ESP32/C3/S3, and
+  the controller activity pool `CONFIG_BT_CTRL_BLE_MAX_ACT` (hard limit 10) is
+  shared by *connections + advertising + scanning*, so 9 peers + 1 advertising
+  instance = 10. **10 clients is not possible on ESP32-S3** (it would need 11
+  activities). For more peers use a SoC with the NimBLE controller
+  (ESP32-C6/C5/H2/P4, up to 70) or a second bridge. Keep scanning unused, and
+  raise the connection interval as the peer count grows.
 - The USB radio must stay powered; on sudden USB disconnect the firmware reopens
   the CDC device automatically.
 - **Frame drops are observable:** drop counters (central buffer per source +

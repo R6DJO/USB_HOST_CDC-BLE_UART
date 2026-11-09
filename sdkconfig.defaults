@@ -1,18 +1,35 @@
 # Persistent defaults for the multi-connection BLE-UART bridge.
 # Applied on `idf.py reconfigure` / clean builds.
 
-# --- BLE: allow up to 4 simultaneous connections ---
+# --- BLE: allow up to 9 simultaneous connections (ESP32-S3 hard ceiling) ---
+# ESP32-S3 caps NimBLE connections at 9: Kconfig range for BT_NIMBLE_MAX_CONNECTIONS
+# is 1..9 on ESP32/C3/S3, and the controller activity pool BT_CTRL_BLE_MAX_ACT
+# (hard limit 10) is shared by connections + advertising + scanning:
+#   9 connections + 1 advertising instance = 10 activities.
+# 10 clients is NOT possible on ESP32-S3 (would need 11 activities).
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 
-# up to 4 BLE peers
-CONFIG_BT_NIMBLE_MAX_CONNECTIONS=4
+# up to 9 BLE peers
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=9
 
-# 4 connections + advertising + margin (controller BLE activities)
-CONFIG_BT_CTRL_BLE_MAX_ACT=8
+# 9 connections + 1 advertising instance (controller BLE activities)
+CONFIG_BT_CTRL_BLE_MAX_ACT=10
 
-CONFIG_BT_NIMBLE_MAX_BONDS=4
-CONFIG_BT_NIMBLE_GATT_MAX_PROCS=8
+# Peripheral-only app: the host must never scan, because a scan would take one
+# of the 10 controller activities and the 9th peer could no longer connect.
+# CONFIG_BT_NIMBLE_ROLE_CENTRAL is not set
+# CONFIG_BT_NIMBLE_ROLE_OBSERVER is not set
+
+CONFIG_BT_NIMBLE_MAX_BONDS=10
+CONFIG_BT_NIMBLE_MAX_CCCDS=16
+CONFIG_BT_NIMBLE_GATT_MAX_PROCS=16
+
+# mbuf pools: nus_peer_send() allocates every chunk of a frame up front
+# (atomic frame delivery), so one frame to one peer needs len/(MTU-3) blocks.
+# Default 12 x 256 B is too small once several peers are streaming.
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=64
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=32
 
 # Legacy (non-extended) advertising is used by the Nordic UART service.
 # CONFIG_BT_NIMBLE_EXT_ADV is not set
@@ -21,12 +38,13 @@ CONFIG_BT_NIMBLE_GATT_MAX_PROCS=8
 CONFIG_BLE_DEVICE_NAME="DMR-RADIO"
 
 # --- Nordic UART component ---
-CONFIG_NORDIC_UART_RX_BUFFER_SIZE=4096
+# Shared by all peers: each item is 4 (header) + payload.
+CONFIG_NORDIC_UART_RX_BUFFER_SIZE=8192
 
 # --- Message router ---
-CONFIG_MSG_ROUTER_BUF_SIZE=8192
+CONFIG_MSG_ROUTER_BUF_SIZE=12288
 # Per-sink async delivery (variant C): private queue + dedicated task per sink
-CONFIG_MSG_ROUTER_SINK_QUEUE_SIZE=4096
+CONFIG_MSG_ROUTER_SINK_QUEUE_SIZE=8192
 CONFIG_MSG_ROUTER_SINK_TASK_STACK=3072
 CONFIG_MSG_ROUTER_STATS_PERIOD_MS=30000
 
