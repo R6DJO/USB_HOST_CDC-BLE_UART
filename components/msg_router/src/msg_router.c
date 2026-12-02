@@ -26,6 +26,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "dongle_diag.h"   /* passive counters / trace -- never touches the bytes */
+
 static const char *TAG = "MSG_ROUTER";
 
 /* Central routing (dispatch) task. */
@@ -174,6 +176,11 @@ static void sink_task(void *arg)
             continue;
         }
         deliver(&item->origin, item->data, item->len);
+        /* Single-port sinks drop their own frames (self-exclusion), so only
+         * count what was really handed on. BLE forwards peer->other peers. */
+        if (item->origin.iface != iface || iface == MSG_IF_BLE) {
+            diag_on_tx(iface, item->len);
+        }
         vRingbufferReturnItem(q, (void *)item);
     }
 }
@@ -248,12 +255,14 @@ esp_err_t msg_submit_from(const msg_origin_t *origin,
         ESP_LOGW(TAG, "Router buffer full, dropping %u byte(s) from if=%d",
                  (unsigned)len, origin->iface);
         stats_inc_submit(origin->iface);
+        diag_on_drop(origin->iface, true, len);
         return ESP_ERR_NO_MEM;
     }
     item->origin = *origin;
     item->len = (uint16_t)len;
     memcpy(item->data, data, len);
     xRingbufferSendComplete(s_buf, item);
+    diag_on_rx(origin->iface, origin->peer, data, len);
     return ESP_OK;
 }
 
@@ -283,6 +292,7 @@ static void sink_enqueue(msg_iface_t dest, const msg_origin_t *origin,
         ESP_LOGW(TAG, "sink if=%d queue full, dropping %u byte(s)",
                  dest, (unsigned)len);
         stats_inc_sink(dest);
+        diag_on_drop(dest, false, len);
         return;
     }
     item->origin = *origin;

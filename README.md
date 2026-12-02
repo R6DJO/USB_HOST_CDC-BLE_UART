@@ -322,6 +322,50 @@ typedef struct {
 
 `main.c` drains that buffer and calls `msg_submit(MSG_IF_BLE, ...)`.
 
+### `dongle_diag` -- analytics, readable debug, console, status LED
+
+A passive observer (the bridge stays binary-transparent). Everything is on the
+board's **COM** connector (UART0, 115200 8N1), log and console share the port.
+Operator-facing text is in Russian (see `README.ru.md` for a full example).
+
+- **Summary** every `CONFIG_DIAG_SUMMARY_PERIOD_S` s (default 60) and on `stat`:
+  uptime, reset reason, heap/PSRAM, USB link state (connects, failed
+  enumerations with the failing stage, port power cycles, bytes/frames, TX
+  errors), BLE peers (address, time connected, MTU, subscribed, bytes), drops.
+- **Console**: `stat`, `usb`, `ble`, `events [N]` (journal, up to 500 entries in
+  PSRAM), `trace on|off` (one line per frame), `log <level> [tag]`, `reset`,
+  `reboot`, `version`.
+- Per-frame INFO lines (`ble_sink`, `notify OK`, `RX write`, NimBLE
+  `GATT procedure initiated: notify`) moved to DEBUG.
+- **LED** (WS2812, `CONFIG_DIAG_LED_GPIO`, default 48): green = radio, blue =
+  radio + BLE clients, orange fast blink = radio on the bus but not answering
+  (recovering), cyan blink = clients but no radio, red blip = nothing, white
+  flash = traffic.
+
+### USB recovery (`CONFIG_USB_CDC_RECOVER`)
+
+The ESP-IDF USB host enumerates a device once. If the radio does not answer
+(`ENUM: [0:0] CHECK_SHORT_DEV_DESC FAILED`) the port stays dead until re-plug.
+The bridge now power-cycles the root port (`usb_host_lib_set_root_port_power`)
+with a backoff of 2 s doubling up to 30 s. Failures are counted from the USB
+host log by `dongle_diag`; nothing happens while nothing is plugged in.
+
+### Optional UART links, ESP32-S3-N16R8 example
+
+UART Radio and UART Lora can now be switched off (`CONFIG_UART_RADIO_ENABLE`,
+`CONFIG_UART_LORA_ENABLE`); both default to on, as before.
+
+Tested on an S3-N16R8 board (16 MB flash, 8 MB octal PSRAM) with these extra
+defaults: `CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y`,
+`CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y`, `CONFIG_SPIRAM=y`,
+`CONFIG_SPIRAM_MODE_OCT=y`, `CONFIG_SPIRAM_USE_MALLOC=y`,
+`CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` (the PHY belongs to the USB host),
+`CONFIG_DIAG_EVENT_COUNT=500`.
+
+`log debug <tag>` needs `CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y` in the build (set in
+`sdkconfig.defaults`; the default level stays INFO). Without PSRAM keep
+`CONFIG_DIAG_EVENT_COUNT` small (default 100 x 192 bytes).
+
 ## Build and flash
 
 Requires **ESP-IDF v5.x** (developed against v5.5.4).

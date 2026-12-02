@@ -75,6 +75,32 @@ typedef struct {
     uint16_t mtu;
 } nus_target_t;
 
+/* ------------------------------------------------------------------ observer */
+
+static nordic_uart_evt_cb_t s_evt_cb;
+
+void nordic_uart_set_event_cb(nordic_uart_evt_cb_t cb)
+{
+    s_evt_cb = cb;
+}
+
+static void nus_emit(nordic_uart_evt_type_t type, uint16_t h, int reason, bool on, uint16_t mtu)
+{
+    nordic_uart_evt_cb_t cb = s_evt_cb;
+    if (cb == NULL) {
+        return;
+    }
+    nordic_uart_evt_t e = { .type = type, .conn_handle = h, .reason = reason, .on = on, .mtu = mtu };
+    if (type == NUS_EVT_CONNECT) {
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(h, &desc) == 0) {
+            memcpy(e.addr, desc.peer_id_addr.val, 6);
+            e.addr_type = desc.peer_id_addr.type;
+        }
+    }
+    cb(&e);
+}
+
 /* ------------------------------------------------------------------ helpers */
 
 /* True if conn_handle indexes a valid nus_peers[] slot. The table is sized
@@ -151,9 +177,10 @@ static void nus_peer_ensure_connected(uint16_t h)
     }
     portEXIT_CRITICAL(&nus_lock);
     if (need_register) {
-        ESP_LOGW(TAG, "handle=%u active but unregistered (connect reported "
+        ESP_LOGD(TAG, "handle=%u active but unregistered (connect reported "
                  "failure?) - registering now", h);
         nus_peer_connect(h);
+        nus_emit(NUS_EVT_CONNECT, h, 0, false, 0);
     }
 }
 
@@ -233,8 +260,11 @@ static int nus_gap_event(struct ble_gap_event *event, void *arg)
                 nus_peer_connect(h);
             }
             uint8_t total = nus_conn_count_get();
-            ESP_LOGI(TAG, "Connected handle=%u  total=%u/%u",
+            ESP_LOGD(TAG, "Connected handle=%u  total=%u/%u",
                      h, total, CONFIG_BT_NIMBLE_MAX_CONNECTIONS);
+            if (nus_handle_ok(h)) {
+                nus_emit(NUS_EVT_CONNECT, h, 0, false, 0);
+            }
             if (total < CONFIG_BT_NIMBLE_MAX_CONNECTIONS) {
                 nus_advertise(); /* keep accepting more peers */
             }
@@ -248,11 +278,14 @@ static int nus_gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_DISCONNECT: {
         uint16_t h = event->disconnect.conn.conn_handle;
-        nus_peer_disconnect(h);            /* idempotent: clears slot + count */
+        bool was = nus_peer_disconnect(h); /* idempotent: clears slot + count */
         uint8_t total = nus_conn_count_get();
-        ESP_LOGI(TAG, "Disconnected handle=%u reason=%d  total=%u/%u",
+        ESP_LOGD(TAG, "Disconnected handle=%u reason=%d  total=%u/%u",
                  h, event->disconnect.reason,
                  total, CONFIG_BT_NIMBLE_MAX_CONNECTIONS);
+        if (was) {
+            nus_emit(NUS_EVT_DISCONNECT, h, event->disconnect.reason, false, 0);
+        }
         nus_advertise(); /* a slot freed up */
         return 0;
     }
@@ -262,7 +295,7 @@ static int nus_gap_event(struct ble_gap_event *event, void *arg)
         uint16_t attr_h = event->subscribe.attr_handle;
         uint8_t  reason = event->subscribe.reason;
 
-        ESP_LOGI(TAG, "Subscribe: handle=%u attr=0x%04x tx_val=0x%04x "
+        ESP_LOGD(TAG, "Subscribe: handle=%u attr=0x%04x tx_val=0x%04x "
                  "reason=%u prev_notify=%d cur_notify=%d "
                  "prev_indicate=%d cur_indicate=%d",
                  h, attr_h, nus_tx_val_handle,
@@ -283,7 +316,7 @@ static int nus_gap_event(struct ble_gap_event *event, void *arg)
         nus_peer_ensure_connected(h);
 
         if (attr_h != nus_tx_val_handle) {
-            ESP_LOGW(TAG, "Subscribe: handle=%u attr=0x%04x != tx_val=0x%04x, ignored",
+            ESP_LOGD(TAG, "Subscribe: handle=%u attr=0x%04x != tx_val=0x%04x, ignored",
                      h, attr_h, nus_tx_val_handle);
             return 0;
         }
@@ -291,9 +324,12 @@ static int nus_gap_event(struct ble_gap_event *event, void *arg)
         nus_peer_set_subscribed(h, event->subscribe.cur_notify);
 
         if (reason == BLE_GAP_SUBSCRIBE_REASON_TERM) {
-            ESP_LOGI(TAG, "Subscribe: handle=%u cleared (connection terminated)", h);
-        } else if (reason == BLE_GAP_SUBSCRIBE_REASON_RESTORE) {
-            ESP_LOGI(TAG, "Subscribe: handle=%u restored from bonding", h);
+            ESP_LOGD(TAG, "Subscribe: handle=%u cleared (connection terminated)", h);
+        } else {
+            if (reason == BLE_GAP_SUBSCRIBE_REASON_RESTORE) {
+                ESP_LOGD(TAG, "Subscribe: handle=%u restored from bonding", h);
+            }
+            nus_emit(NUS_EVT_SUBSCRIBE, h, 0, event->subscribe.cur_notify, 0);
         }
 
         return 0;
@@ -304,6 +340,7 @@ static int nus_gap_event(struct ble_gap_event *event, void *arg)
         if (nus_handle_ok(h)) {
             nus_peer_ensure_connected(h);
             nus_peer_set_mtu(h, event->mtu.value);
+            nus_emit(NUS_EVT_MTU, h, 0, false, event->mtu.value);
         }
         ESP_LOGD(TAG, "MTU handle=%u mtu=%u", h, event->mtu.value);
         return 0;
@@ -338,7 +375,7 @@ static int nus_access_cb(uint16_t conn_handle, uint16_t attr_handle,
     /* RX characteristic: peer wrote data to us -> push framed item to ring buf */
     if (ble_uuid_cmp(ctxt->chr->uuid, &NUS_RX_UUID.u) == 0) {
         uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-        ESP_LOGI(TAG, "RX write conn=%u len=%u", conn_handle, len);
+        ESP_LOGD(TAG, "RX write conn=%u len=%u", conn_handle, len);
 
         /* A write proves the connection is live — register if we missed the
          * connect event (non-zero connect status). */
@@ -461,7 +498,7 @@ static int nus_peer_send(uint16_t h, uint16_t mtu, const uint8_t *data, size_t l
             int r = ble_gatts_notify_custom(h, nus_tx_val_handle, mbs[c]);
             mbs[c] = NULL;   /* consumed by the BLE stack (success or failure) */
             if (r == 0) {
-                ESP_LOGI(TAG, "notify OK handle=%u chunk=%d/%d", h, c + 1, nchunks);
+                ESP_LOGD(TAG, "notify OK handle=%u chunk=%d/%d", h, c + 1, nchunks);
                 continue;
             }
             if (r == BLE_HS_ENOTCONN) {
@@ -543,7 +580,7 @@ static esp_err_t nus_send_common(const uint8_t *data, size_t len,
     }
     portEXIT_CRITICAL(&nus_lock);
 
-    ESP_LOGI(TAG, "send_common: mode=%d target=%u data_len=%u targets=%u",
+    ESP_LOGD(TAG, "send_common: mode=%d target=%u data_len=%u targets=%u",
              (int)mode, target, (unsigned)len, (unsigned)n);
     for (size_t i = 0; i < n; i++) {
         nus_peer_send(targets[i].h, targets[i].mtu, data, len);
@@ -621,7 +658,7 @@ void nordic_uart_dump_peers(void)
         if (!snap[h].connected) {
             continue;
         }
-        ESP_LOGI(TAG, "  peer[%u]: conn=%d subscribed=%d mtu=%u",
+        ESP_LOGD(TAG, "  peer[%u]: conn=%d subscribed=%d mtu=%u",
                  h, snap[h].connected, snap[h].subscribed, snap[h].mtu);
     }
 }

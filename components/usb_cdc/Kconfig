@@ -32,4 +32,33 @@ menu "USB CDC (radio)"
             giving up on a frame. It is held under cdc_mutex, so this also
             bounds how long a disconnect handler is delayed.
 
+    config USB_CDC_RECOVER
+        bool "Power-cycle the USB port when the radio does not answer"
+        default y
+        help
+            The USB host library tries to enumerate a device once; if the
+            radio does not answer (e.g. "CHECK_SHORT_DEV_DESC FAILED") it never
+            tries again until the cable is re-plugged. With this option the
+            bridge powers the root port off and on again, with a growing pause,
+            until the radio answers. Nothing happens while no device is
+            plugged in (no failures are reported then).
+
+    config USB_CDC_RECOVER_OFF_MS
+        int "Port off time during recovery (ms)"
+        depends on USB_CDC_RECOVER
+        default 300
+        range 50 5000
+
+    config USB_CDC_RECOVER_BACKOFF_MIN_MS
+        int "First pause between recoveries (ms)"
+        depends on USB_CDC_RECOVER
+        default 2000
+        range 500 60000
+
+    config USB_CDC_RECOVER_BACKOFF_MAX_MS
+        int "Longest pause between recoveries (ms)"
+        depends on USB_CDC_RECOVER
+        default 30000
+        range 1000 600000
+
 endmenu

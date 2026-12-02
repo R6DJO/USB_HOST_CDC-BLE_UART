@@ -1,5 +1,17 @@
 menu "UART Bridge"
 
+    config UART_RADIO_ENABLE
+        bool "Enable the UART Radio link"
+        default y
+        help
+            Off = the radio is only on USB; GPIOs of the UART Radio stay free.
+
+    config UART_LORA_ENABLE
+        bool "Enable the UART Lora link"
+        default y
+        help
+            Off = no Lora module; its GPIOs stay free.
+
     menu "UART Radio (AT, auto-baud 9600/115200)"
         config UART_RADIO_NUM
             int "UART peripheral number"

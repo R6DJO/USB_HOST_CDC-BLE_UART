@@ -26,7 +26,9 @@
 #include "freertos/semphr.h"
 
 #include "msg_router.h"
+#include "dongle_diag.h"
 
+#include "esp_timer.h"
 #include "usb/usb_host.h"
 #include "usb/cdc_acm_host.h"
 
@@ -67,7 +69,8 @@ static void usb_cdc_sink(const msg_origin_t *origin, const uint8_t *data, size_t
         esp_err_t err = cdc_acm_host_data_tx_blocking(dev, data, len,
                                                       CONFIG_USB_CDC_TX_TIMEOUT_MS);
         if (err != ESP_OK) {
-            ESP_LOGW(TAG, "CDC tx failed: %s", esp_err_to_name(err));
+            ESP_LOGD(TAG, "CDC tx failed: %s", esp_err_to_name(err));
+            diag_usb_tx_error(err);   /* readable, rate-limited event */
         }
     }
     xSemaphoreGive(s_cdc_mutex);
@@ -93,7 +96,8 @@ static void handle_event(const cdc_acm_host_dev_event_data_t *event, void *user_
         ESP_LOGE(TAG, "CDC-ACM error, err_no = %i", event->data.error);
         break;
     case CDC_ACM_HOST_DEVICE_DISCONNECTED: {
-        ESP_LOGI(TAG, "Device suddenly disconnected");
+        ESP_LOGD(TAG, "Device suddenly disconnected");
+        diag_usb_disconnected();
         /* Null cdc_dev under the lock first: this waits for any in-flight sink
          * tx to finish, so by the time close() runs the sink has released the
          * handle -> no use-after-close. close() itself is outside the lock to
@@ -111,7 +115,7 @@ static void handle_event(const cdc_acm_host_dev_event_data_t *event, void *user_
         break;
     }
     case CDC_ACM_HOST_SERIAL_STATE:
-        ESP_LOGI(TAG, "Serial state notif 0x%04X", event->data.serial_state.val);
+        ESP_LOGD(TAG, "Serial state notif 0x%04X", event->data.serial_state.val);
         break;
     case CDC_ACM_HOST_NETWORK_CONNECTION:
     default:
@@ -138,10 +142,59 @@ static void usb_lib_task(void *arg)
             }
         }
         if (event_flags & USB_HOST_LIB_EVENT_FLAGS_ALL_FREE) {
-            ESP_LOGI(TAG, "USB: All devices freed");
+            ESP_LOGD(TAG, "USB: All devices freed");
         }
     }
 }
+
+/* ------------------------------------------------- recovery of a mute radio */
+/*
+ * The USB host enumerates a newly attached device exactly once. When the radio
+ * does not answer (seen in the field: "ENUM: [0:0] CHECK_SHORT_DEV_DESC
+ * FAILED") the port stays dead until the cable is re-plugged. dongle_diag
+ * counts those failures from the host log; when the count grows we power the
+ * root port off and on, which makes the host see a fresh attach and enumerate
+ * again. The pause between cycles doubles up to a ceiling and resets once the
+ * radio connects. No failures (nothing plugged in) -> nothing happens.
+ */
+#if CONFIG_USB_CDC_RECOVER
+static uint32_t s_handled_failures;
+static uint32_t s_backoff_ms = CONFIG_USB_CDC_RECOVER_BACKOFF_MIN_MS;
+static int64_t  s_next_cycle_us;
+
+static void recover_if_needed(void)
+{
+    uint32_t fails = diag_usb_enum_failures();
+    int64_t now = esp_timer_get_time();
+    if (fails == s_handled_failures || now < s_next_cycle_us) {
+        return;
+    }
+    s_handled_failures = fails;
+    diag_usb_set_state(DIAG_USB_RECOVERING);
+
+    esp_err_t e1 = usb_host_lib_set_root_port_power(false);
+    vTaskDelay(pdMS_TO_TICKS(CONFIG_USB_CDC_RECOVER_OFF_MS));
+    esp_err_t e2 = usb_host_lib_set_root_port_power(true);
+    ESP_LOGD(TAG, "root port cycle: off=%s on=%s", esp_err_to_name(e1), esp_err_to_name(e2));
+
+    diag_usb_port_cycled(s_backoff_ms);
+    s_next_cycle_us = esp_timer_get_time() + (int64_t)s_backoff_ms * 1000;
+    s_backoff_ms *= 2;
+    if (s_backoff_ms > CONFIG_USB_CDC_RECOVER_BACKOFF_MAX_MS) {
+        s_backoff_ms = CONFIG_USB_CDC_RECOVER_BACKOFF_MAX_MS;
+    }
+}
+
+static void recover_reset(void)
+{
+    s_handled_failures = diag_usb_enum_failures();
+    s_backoff_ms = CONFIG_USB_CDC_RECOVER_BACKOFF_MIN_MS;
+    s_next_cycle_us = 0;
+}
+#else
+static void recover_if_needed(void) {}
+static void recover_reset(void) {}
+#endif
 
 /** Open / configure / wait-for-disconnect loop. Re-opens automatically. */
 static void usb_cdc_task(void *arg)
@@ -167,6 +220,11 @@ static void usb_cdc_task(void *arg)
                                           &dev_config, &new_dev);
         if (err != ESP_OK) {
             ESP_LOGD(TAG, "open failed: %s", esp_err_to_name(err));
+            if (diag_usb_get_state() == DIAG_USB_RECOVERING) {
+                /* port just cycled: wait for the next verdict from the host */
+                diag_usb_set_state(DIAG_USB_SEARCHING);
+            }
+            recover_if_needed();
             vTaskDelay(pdMS_TO_TICKS(CDC_OPEN_RETRY_MS));
             continue;
         }
@@ -197,8 +255,10 @@ static void usb_cdc_task(void *arg)
         /* GET is informational only (log what the device actually applied);
          * a failure here is harmless and must not block publishing. */
         cdc_acm_line_coding_t applied;
+        uint32_t applied_baud = 0;
         if (cdc_acm_host_line_coding_get(new_dev, &applied) == ESP_OK) {
-            ESP_LOGI(TAG, "Line Get: Rate: %" PRIu32 ", Stop bits: %" PRIu8
+            applied_baud = applied.dwDTERate;
+            ESP_LOGD(TAG, "Line Get: Rate: %" PRIu32 ", Stop bits: %" PRIu8
                      ", Parity: %" PRIu8 ", Databits: %" PRIu8,
                      applied.dwDTERate, applied.bCharFormat,
                      applied.bParityType, applied.bDataBits);
@@ -210,8 +270,10 @@ static void usb_cdc_task(void *arg)
         s_cdc_dev = new_dev;
         xSemaphoreGive(s_cdc_mutex);
 
-        ESP_LOGI(TAG, "Connected CDC ACM device 0x%04X:0x%04X",
+        ESP_LOGD(TAG, "Connected CDC ACM device 0x%04X:0x%04X",
                  CONFIG_USB_CDC_DEVICE_VID, CONFIG_USB_CDC_DEVICE_PID);
+        recover_reset();
+        diag_usb_connected(applied_baud);
 
         xSemaphoreTake(s_disconnected_sem, portMAX_DELAY);
     }
