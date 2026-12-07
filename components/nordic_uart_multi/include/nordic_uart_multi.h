@@ -99,7 +99,32 @@ uint8_t nordic_uart_client_count(void);
 /** Number of peers currently subscribed to TX notifications. */
 uint8_t nordic_uart_subscribed_count(void);
 
-/** Dump the full per-peer connection/subscription table to the log (INFO).
+/** Peer lifecycle event, delivered to an optional observer (diagnostics).
+ *  The driver stays router-free: the observer is just a function pointer. */
+typedef enum {
+    NUS_EVT_CONNECT,     /**< peer connected; addr/addr_type valid          */
+    NUS_EVT_DISCONNECT,  /**< peer gone; reason = NimBLE reason (0x200+HCI) */
+    NUS_EVT_SUBSCRIBE,   /**< TX notifications on/off; on valid             */
+    NUS_EVT_MTU,         /**< ATT MTU negotiated; mtu valid                 */
+} nordic_uart_evt_type_t;
+
+typedef struct {
+    nordic_uart_evt_type_t type;
+    uint16_t conn_handle;
+    uint8_t  addr[6];     /**< peer identity address, little-endian (NimBLE) */
+    uint8_t  addr_type;
+    int      reason;
+    bool     on;
+    uint16_t mtu;
+} nordic_uart_evt_t;
+
+typedef void (*nordic_uart_evt_cb_t)(const nordic_uart_evt_t *evt);
+
+/** Register the observer (call before nordic_uart_start()). It runs in the
+ *  NimBLE host task: keep it short and non-blocking. NULL to remove. */
+void nordic_uart_set_event_cb(nordic_uart_evt_cb_t cb);
+
+/** Dump the full per-peer connection/subscription table to the log (DEBUG).
  *  Diagnostic: shows conn/subscribed/mtu for every peer slot so you can spot
  *  tracking desync (a peer that is BLE-connected but not registered). */
 void nordic_uart_dump_peers(void);

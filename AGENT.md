@@ -70,7 +70,15 @@ then re-source `export.sh`. Xtensa GCC for offline syntax checks lives under
    parsing on the data path. The router copies raw bytes.
 7. **`nordic_uart_multi` stays router-free.** It is a reusable NUS driver. BLE↔router
    glue lives in `ble_bridge`, not in the driver. Don't make the driver depend on
-   `msg_router`.
+   `msg_router`. (Its optional peer-event observer `nordic_uart_set_event_cb()` is
+   a plain function pointer; `ble_bridge` wires it to `dongle_diag`.)
+8. **`dongle_diag` is passive and cheap.** `diag_on_rx/tx/drop` run in producer
+   and sink tasks (some with 2-3 KB stacks): counters under a spinlock, a
+   ring-buffer copy for `trace`, nothing else -- no printf, no logging, no
+   blocking. Printing happens in the `diag`/`diag_trace` tasks. The log hook only
+   re-formats lines whose format string contains `FAILED` (USB enumeration
+   failures). `dongle_diag` must not depend on `msg_router` (the router calls it);
+   interface ids are plain ints mirroring `msg_iface_t`.
 
 ## Configuration philosophy
 

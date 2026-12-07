@@ -19,10 +19,22 @@
 
 #include "nordic_uart_multi.h"
 #include "msg_router.h"
+#include "dongle_diag.h"
 
 static const char *TAG = "BLE_BRIDGE";
 
-#define BLE2RT_TASK_STACK 2048
+/* NUS peer lifecycle -> diagnostics (readable events, peer table, LED). */
+static void nus_observer(const nordic_uart_evt_t *e)
+{
+    switch (e->type) {
+    case NUS_EVT_CONNECT:    diag_ble_connected(e->conn_handle, e->addr, e->addr_type); break;
+    case NUS_EVT_DISCONNECT: diag_ble_disconnected(e->conn_handle, e->reason); break;
+    case NUS_EVT_SUBSCRIBE:  diag_ble_subscribed(e->conn_handle, e->on); break;
+    case NUS_EVT_MTU:        diag_ble_mtu(e->conn_handle, e->mtu); break;
+    }
+}
+
+#define BLE2RT_TASK_STACK 3072   /* was 2048; + diag hooks on the submit path */
 #define BLE2RT_TASK_PRIO  5
 
 /* ----------------------------------------------------------- router sink (TX) */
@@ -33,11 +45,14 @@ static const char *TAG = "BLE_BRIDGE";
  *  - Otherwise broadcast to all peers (e.g. a radio reply). */
 static void ble_sink(const msg_origin_t *origin, const uint8_t *data, size_t len)
 {
-    uint8_t subs = nordic_uart_subscribed_count();
-    uint8_t total = nordic_uart_client_count();
-    ESP_LOGI(TAG, "ble_sink: from if=%d peer=%u len=%u  clients=%u subscribed=%u",
-             origin->iface, origin->peer, (unsigned)len, total, subs);
-    nordic_uart_dump_peers();
+    /* Per-frame detail only at DEBUG ("log debug BLE_BRIDGE" in the console);
+     * the readable picture is in dongle_diag ("ble", "stat", "trace on"). */
+    if (esp_log_level_get(TAG) >= ESP_LOG_DEBUG) {
+        ESP_LOGD(TAG, "ble_sink: from if=%d peer=%u len=%u  clients=%u subscribed=%u",
+                 origin->iface, origin->peer, (unsigned)len,
+                 nordic_uart_client_count(), nordic_uart_subscribed_count());
+        nordic_uart_dump_peers();
+    }
 
     esp_err_t err;
     if (origin->iface == MSG_IF_BLE && origin->peer != MSG_PEER_NONE) {
@@ -72,7 +87,7 @@ static void ble_to_router_task(void *arg)
             continue;
         }
 
-        ESP_LOGI(TAG, "peer=%u -> %u byte(s)", item->conn_handle, item->len);
+        ESP_LOGD(TAG, "peer=%u -> %u byte(s)", item->conn_handle, item->len);
         msg_origin_t origin = { .iface = MSG_IF_BLE, .peer = item->conn_handle };
         msg_submit_from(&origin, item->data, item->len);
 
@@ -92,6 +107,12 @@ esp_err_t ble_bridge_init(void)
         return ret;
     }
 
+    /* NimBLE logs two INFO lines per notify ("GATT procedure initiated:
+     * notify; att_handle=18") -- dozens per second while the radio talks.
+     * Keep warnings; "log info NimBLE" in the console brings them back. */
+    esp_log_level_set("NimBLE", ESP_LOG_WARN);
+
+    nordic_uart_set_event_cb(nus_observer);
     ret = nordic_uart_start(CONFIG_BLE_DEVICE_NAME);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "nordic_uart_start failed: %s", esp_err_to_name(ret));

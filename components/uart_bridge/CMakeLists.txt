@@ -7,7 +7,8 @@ idf_component_register(SRCS "src/uart_bridge.c"
 # Kconfig only documents the constraint; enforce it here, at configure time.
 # (DEFINED guard because the value may legitimately be 0, which is falsy in a
 # plain if().)
-if(DEFINED CONFIG_UART_RADIO_NUM AND DEFINED CONFIG_UART_LORA_NUM)
+if(CONFIG_UART_RADIO_ENABLE AND CONFIG_UART_LORA_ENABLE AND
+   DEFINED CONFIG_UART_RADIO_NUM AND DEFINED CONFIG_UART_LORA_NUM)
     if(CONFIG_UART_RADIO_NUM EQUAL CONFIG_UART_LORA_NUM)
         message(FATAL_ERROR
             "CONFIG_UART_RADIO_NUM and CONFIG_UART_LORA_NUM must differ, but "
