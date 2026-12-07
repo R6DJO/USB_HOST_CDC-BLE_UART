@@ -1,0 +1,65 @@
+menu "Dongle diagnostics (analytics, console, LED)"
+
+    config DIAG_SUMMARY_PERIOD_S
+        int "Summary period (s), 0 = off"
+        default 60
+        range 0 86400
+        help
+            Print the summary block (radio, Bluetooth clients, drops, memory)
+            to the UART0 log every N seconds. "stat" in the console prints it
+            on demand.
+
+    config DIAG_EVENT_COUNT
+        int "Event journal size (entries)"
+        default 100
+        range 16 5000
+        help
+            How many recent events ("events" command) to keep. Stored in PSRAM
+            when the board has it, otherwise in internal RAM
+            (count x DIAG_EVENT_TEXT_LEN bytes) -- keep it small without PSRAM.
+
+    config DIAG_EVENT_TEXT_LEN
+        int "Event text length (bytes)"
+        default 192
+        range 64 512
+        help
+            Bytes, not characters: Cyrillic takes 2 bytes per letter.
+
+    config DIAG_CONSOLE
+        bool "Operator console on UART0"
+        default y
+        help
+            Commands: help, stat, usb, ble, events, trace, log, reset, reboot,
+            version. Shares the port with the log (115200 8N1).
+
+    config DIAG_TRACE_DEFAULT
+        bool "Frame trace on at boot"
+        default n
+        help
+            Print every frame entering the bridge ("trace on" in the console).
+
+    config DIAG_TRACE_MAX_BYTES
+        int "Trace: bytes shown per frame"
+        default 64
+        range 8 256
+
+    config DIAG_LED
+        bool "Status RGB LED (WS2812)"
+        default y
+
+    config DIAG_LED_GPIO
+        int "LED GPIO"
+        depends on DIAG_LED
+        default 48
+        range 0 48
+        help
+            48 on ESP32-S3-DevKitC-1 v1.0 and most S3-N16R8 clones,
+            38 on DevKitC-1 v1.1.
+
+    config DIAG_LED_BRIGHTNESS
+        int "LED brightness (1-255)"
+        depends on DIAG_LED
+        default 24
+        range 1 255
+
+endmenu

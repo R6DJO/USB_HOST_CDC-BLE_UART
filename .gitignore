@@ -1,5 +1,9 @@
 .devcontainer/
 .vscode/
+.zed/
 build/
 dependencies.lock
 managed_components/
+
+# menuconfig backup of the committed sdkconfig
+sdkconfig.old
