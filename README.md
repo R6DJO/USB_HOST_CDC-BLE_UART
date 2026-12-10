@@ -432,3 +432,7 @@ I (xxx) BLE_BRIDGE: peer=0 -> 9 byte(s)
 - **USB errors don't reboot the bridge:** line-coding / `cdc_acm_host_close`
   failures during radio connect/disconnect are logged and trigger an open retry
   instead of an abort.
+
+## SAST Tools
+
+[PVS-Studio](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source) - static code analyzer for Enterprise (C, C++, C#, Go, and Java) and Web (JS and TS) development.
